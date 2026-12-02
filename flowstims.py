@@ -79,7 +79,7 @@ RIGID_TRANS = False          # True: rigid translation during the trial (no sepa
 SEP_WEIGHT = 1.5             # weight of the separation force relative to the flow-field force
 MAX_FORCE_RATE = 0.9         # maximum steering force, in units of speed per second
 SEP_INTERVAL_SEC = 1 / 12.   # interval between separation updates for each element
-TILE_SIZE = 2.               # flow-field tile size, in multiples of the element spacing
+TILE_SIZE = 2.               # flow-field tile size, in multiples of the element spacing (tiles aligned with the motion)
 DIR_STD = 0.09               # s.d. of the flow-field directions (rad)
 POS_STD = 0.1                # s.d. of the initial positions, as a fraction of the spacing
 FIX_RAND_STATE = False       # True: identical flow field and initial positions in every trial block
@@ -251,6 +251,7 @@ class Flow:
             self.bfx, self.bfy = max(1, (p-1) * abs(sin) + 1), max(1, (p - 1) * abs(cos) + 1)
         else:
             self.bfx = self.bfy = 1.
+        ox, oy = self.bfx * r, self.bfy * r
 
         # elliptical separation perimeter: radius sh+1 along the heading, sa+1 along the element axis
         a, bb = (sh + 1) ** 2, (sa + 1) ** 2
@@ -265,14 +266,22 @@ class Flow:
         rng_pos = np.random.default_rng(key + [1])
 
         if DIR_STD > 0:
+            # Flow-field tiles aligned with the motion direction (u along the heading,
+            # v perpendicular to it), so that elements cross tile boundaries equally often
+            # in every direction. The tiles cover the whole wraparound domain.
             self.tile = b * TILE_SIZE
-            cols, rows = math.ceil(W / self.tile), math.ceil(H / self.tile)
+            self.field_cs = (cos, sin)
+            xs = np.array([-ox, self.Lx - ox, -ox, self.Lx - ox])
+            ys = np.array([-oy, -oy, self.Ly - oy, self.Ly - oy])
+            us, vs = xs * cos + ys * sin, -xs * sin + ys * cos
+            self.field_u0, self.field_v0 = us.min(), vs.min()
+            cols = math.ceil((us.max() - us.min()) / self.tile)
+            rows = math.ceil((vs.max() - vs.min()) / self.tile)
             self.field = th + DIR_STD * rng_field.standard_normal((rows, cols))
         else:
             self.field = None
 
         # rectangular lattice aligned with the heading, clipped to the domain
-        ox, oy = self.bfx * r, self.bfy * r
         m = int(math.ceil(math.hypot(self.Lx, self.Ly) / min(sh, sa))) + 1
         gi, gj = np.mgrid[-m:m + 1, -m:m + 1]
         px = gi.ravel() * sh * cos + gj.ravel() * sa * sin
@@ -342,8 +351,11 @@ class Flow:
                 acc += self.sepf
             if self.field is not None:
                 rows, cols = self.field.shape
-                c = np.clip((self.pos[:, 0] // self.tile).astype(int), 0, cols - 1)
-                r = np.clip((self.pos[:, 1] // self.tile).astype(int), 0, rows - 1)
+                fcos, fsin = self.field_cs
+                u = self.pos[:, 0] * fcos + self.pos[:, 1] * fsin - self.field_u0
+                v = -self.pos[:, 0] * fsin + self.pos[:, 1] * fcos - self.field_v0
+                c = np.clip((u // self.tile).astype(int), 0, cols - 1)
+                r = np.clip((v // self.tile).astype(int), 0, rows - 1)
                 f = self.field[r, c]
                 desired = np.column_stack((np.cos(f), np.sin(f))) * self.max_speed - self.vel
             else:
