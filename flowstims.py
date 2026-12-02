@@ -242,13 +242,13 @@ class Flow:
         sy = sh * sin ** 2 + sa * cos ** 2
 
         # wraparound domain, larger than the frame by at least one element extent
-        ext_x = max(1, p * abs(sin)) * self.D
-        ext_y = max(1, p * abs(cos)) * self.D
+        ext_x = max(1, (p-1) * abs(sin) + 1) * self.D
+        ext_y = max(1, (p-1) * abs(cos) + 1) * self.D
         ncols = max(int(W // sx) + 1, math.ceil((W + ext_x) / sx))
         nrows = max(int(H // sy) + 1, math.ceil((H + ext_y) / sy))
         self.Lx, self.Ly = ncols * sx, nrows * sy
         if p > 1:
-            self.bfx, self.bfy = max(1, p * abs(sin)), max(1, p * abs(cos))
+            self.bfx, self.bfy = max(1, (p-1) * abs(sin) + 1), max(1, (p - 1) * abs(cos) + 1)
         else:
             self.bfx = self.bfy = 1.
 
