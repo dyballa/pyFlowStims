@@ -67,11 +67,14 @@ MASK_BORDER_PCT = .15        # width of the smooth edge, as a fraction of the di
 # --- Flows -------------------------------------------------------------------
 USE_FLOWS = True
 WARMUP_SEC = 1.5             # simulated (not saved) before each trial, so that elements lose the initial lattice arrangement
-N_DOTS = [3]                 # dots per flow element
+N_DOTS = [1, 3]              # dots per flow element
 DOT_FG_VALS = [8, 248, 8, 248]       # gray level of the dots [0-255]
 DOT_BG_VALS = [128, 128, -1, -1]     # background; -1 for mean luminance 128
 DOT_INTER_VALS = [128, 128, 128, 128]  # interstimulus level; -1 for mean luminance of the stimulus
-DOT_DIAMS_DEG = [8, 4.2, 2.2, 1.1, 0.6, 0.3]    # diameter of single dots (deg)
+# Single-dot diameter (deg), before the EQUAL_AREA scaling. Either one list used for every value
+# in N_DOTS, or a dict {nDots: list} with a separate list for each (each list the length of DOT_SPACINGS).
+DOT_DIAMS_DEG = {1: [8, 4.2, 2.2, 1.1, 0.6, 0.3],
+                 3: [8, 4.2, 2.2, 1.1, 0.6, 0.3]}
 DOT_SPACINGS = [2.25, 2.25, 2.25, 2.25, 2.0, 2.0]  # element spacing, in multiples of the diameter
 DOT_SPAT_FREQS = None        # optional, one per diameter (cycles/deg); if None, the period is the spacing
 EQUAL_AREA = True            # scale dot diameter by 1/sqrt(nDots) to keep the element area constant
@@ -477,7 +480,10 @@ def build_stims(rng, px_per_deg):
         if USE_FLOWS:
             shared_seed = int(rng.integers(2 ** 31))
             for nd in N_DOTS:
-                for sz, diam_deg in enumerate(DOT_DIAMS_DEG):
+                diams = DOT_DIAMS_DEG.get(nd) if isinstance(DOT_DIAMS_DEG, dict) else DOT_DIAMS_DEG
+                if diams is None:
+                    sys.exit(f"DOT_DIAMS_DEG has no list for nDots={nd}.")
+                for sz, diam_deg in enumerate(diams):
                     d1 = diam_deg * px_per_deg
                     sep_px = DOT_SPACINGS[sz] * d1   # based on the single-dot diameter
                     diam_px = d1 / math.sqrt(nd) if (nd > 1 and EQUAL_AREA) else d1
