@@ -67,11 +67,14 @@ MASK_BORDER_PCT = .15        # width of the smooth edge, as a fraction of the di
 # --- Flows -------------------------------------------------------------------
 USE_FLOWS = True
 WARMUP_SEC = 1.5             # simulated (not saved) before each trial, so that elements lose the initial lattice arrangement
-N_DOTS = [3]                 # dots per flow element
+N_DOTS = [1, 3]              # dots per flow element
 DOT_FG_VALS = [8, 248, 8, 248]       # gray level of the dots [0-255]
 DOT_BG_VALS = [128, 128, -1, -1]     # background; -1 for mean luminance 128
 DOT_INTER_VALS = [128, 128, 128, 128]  # interstimulus level; -1 for mean luminance of the stimulus
-DOT_DIAMS_DEG = [8, 4.2, 2.2, 1.1, 0.6, 0.3]    # diameter of single dots (deg)
+# Single-dot diameter (deg), before the EQUAL_AREA scaling. Either one list used for every value
+# in N_DOTS, or a dict {nDots: list} with a separate list for each (each list the length of DOT_SPACINGS).
+DOT_DIAMS_DEG = {1: [8, 4.2, 2.2, 1.1, 0.6, 0.3],
+                 3: [8, 4.2, 2.2, 1.1, 0.6, 0.3]}
 DOT_SPACINGS = [2.25, 2.25, 2.25, 2.25, 2.0, 2.0]  # element spacing, in multiples of the diameter
 DOT_SPAT_FREQS = None        # optional, one per diameter (cycles/deg); if None, the period is the spacing
 EQUAL_AREA = True            # scale dot diameter by 1/sqrt(nDots) to keep the element area constant
@@ -79,7 +82,7 @@ RIGID_TRANS = False          # True: rigid translation during the trial (no sepa
 SEP_WEIGHT = 1.5             # weight of the separation force relative to the flow-field force
 MAX_FORCE_RATE = 0.9         # maximum steering force, in units of speed per second
 SEP_INTERVAL_SEC = 1 / 12.   # interval between separation updates for each element
-TILE_SIZE = 2.               # flow-field tile size, in multiples of the element spacing
+TILE_SIZE = 2.               # flow-field tile size, in multiples of the element spacing (tiles aligned with the motion)
 DIR_STD = 0.09               # s.d. of the flow-field directions (rad)
 POS_STD = 0.1                # s.d. of the initial positions, as a fraction of the spacing
 FIX_RAND_STATE = False       # True: identical flow field and initial positions in every trial block
@@ -242,15 +245,16 @@ class Flow:
         sy = sh * sin ** 2 + sa * cos ** 2
 
         # wraparound domain, larger than the frame by at least one element extent
-        ext_x = max(1, p * abs(sin)) * self.D
-        ext_y = max(1, p * abs(cos)) * self.D
+        ext_x = max(1, (p-1) * abs(sin) + 1) * self.D
+        ext_y = max(1, (p-1) * abs(cos) + 1) * self.D
         ncols = max(int(W // sx) + 1, math.ceil((W + ext_x) / sx))
         nrows = max(int(H // sy) + 1, math.ceil((H + ext_y) / sy))
         self.Lx, self.Ly = ncols * sx, nrows * sy
         if p > 1:
-            self.bfx, self.bfy = max(1, p * abs(sin)), max(1, p * abs(cos))
+            self.bfx, self.bfy = max(1, (p-1) * abs(sin) + 1), max(1, (p - 1) * abs(cos) + 1)
         else:
             self.bfx = self.bfy = 1.
+        ox, oy = self.bfx * r, self.bfy * r
 
         # elliptical separation perimeter: radius sh+1 along the heading, sa+1 along the element axis
         a, bb = (sh + 1) ** 2, (sa + 1) ** 2
@@ -265,14 +269,22 @@ class Flow:
         rng_pos = np.random.default_rng(key + [1])
 
         if DIR_STD > 0:
+            # Flow-field tiles aligned with the motion direction (u along the heading,
+            # v perpendicular to it), so that elements cross tile boundaries equally often
+            # in every direction. The tiles cover the whole wraparound domain.
             self.tile = b * TILE_SIZE
-            cols, rows = math.ceil(W / self.tile), math.ceil(H / self.tile)
+            self.field_cs = (cos, sin)
+            xs = np.array([-ox, self.Lx - ox, -ox, self.Lx - ox])
+            ys = np.array([-oy, -oy, self.Ly - oy, self.Ly - oy])
+            us, vs = xs * cos + ys * sin, -xs * sin + ys * cos
+            self.field_u0, self.field_v0 = us.min(), vs.min()
+            cols = math.ceil((us.max() - us.min()) / self.tile)
+            rows = math.ceil((vs.max() - vs.min()) / self.tile)
             self.field = th + DIR_STD * rng_field.standard_normal((rows, cols))
         else:
             self.field = None
 
         # rectangular lattice aligned with the heading, clipped to the domain
-        ox, oy = self.bfx * r, self.bfy * r
         m = int(math.ceil(math.hypot(self.Lx, self.Ly) / min(sh, sa))) + 1
         gi, gj = np.mgrid[-m:m + 1, -m:m + 1]
         px = gi.ravel() * sh * cos + gj.ravel() * sa * sin
@@ -342,8 +354,11 @@ class Flow:
                 acc += self.sepf
             if self.field is not None:
                 rows, cols = self.field.shape
-                c = np.clip((self.pos[:, 0] // self.tile).astype(int), 0, cols - 1)
-                r = np.clip((self.pos[:, 1] // self.tile).astype(int), 0, rows - 1)
+                fcos, fsin = self.field_cs
+                u = self.pos[:, 0] * fcos + self.pos[:, 1] * fsin - self.field_u0
+                v = -self.pos[:, 0] * fsin + self.pos[:, 1] * fcos - self.field_v0
+                c = np.clip((u // self.tile).astype(int), 0, cols - 1)
+                r = np.clip((v // self.tile).astype(int), 0, rows - 1)
                 f = self.field[r, c]
                 desired = np.column_stack((np.cos(f), np.sin(f))) * self.max_speed - self.vel
             else:
@@ -465,7 +480,10 @@ def build_stims(rng, px_per_deg):
         if USE_FLOWS:
             shared_seed = int(rng.integers(2 ** 31))
             for nd in N_DOTS:
-                for sz, diam_deg in enumerate(DOT_DIAMS_DEG):
+                diams = DOT_DIAMS_DEG.get(nd) if isinstance(DOT_DIAMS_DEG, dict) else DOT_DIAMS_DEG
+                if diams is None:
+                    sys.exit(f"DOT_DIAMS_DEG has no list for nDots={nd}.")
+                for sz, diam_deg in enumerate(diams):
                     d1 = diam_deg * px_per_deg
                     sep_px = DOT_SPACINGS[sz] * d1   # based on the single-dot diameter
                     diam_px = d1 / math.sqrt(nd) if (nd > 1 and EQUAL_AREA) else d1
